@@ -1,12 +1,20 @@
 package dev.mix4.euicc;
 
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Handler;
+import android.provider.Settings;
 import android.telephony.IccOpenLogicalChannelResponse;
+import android.telephony.TelephonyManager;
+import android.telephony.UiccCardInfo;
+import android.telephony.euicc.EuiccManager;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -19,6 +27,7 @@ public final class FallbackHook implements IXposedHookLoadPackage {
     private static final String STANDARD = "A0000005591010FFFFFFFF8900000100";
     private static final String FIVEBER = "A0000005591010FFFFFFFF8900050500";
     private static final String LOG = "MIX4-5ber: ";
+    private static final String SETTINGS_LOG = "MIX4-5ber Settings: ";
     private final Map<Object, Boolean> eligibleSenders =
             Collections.synchronizedMap(new WeakHashMap<>());
     private final Map<Object, Boolean> retriedCallbacks =
@@ -37,6 +46,7 @@ public final class FallbackHook implements IXposedHookLoadPackage {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             XposedBridge.log(LOG + "incompatible framework: " + error.getClass().getSimpleName());
         }
+        installSettingsEntry(process.classLoader);
     }
 
     private void install(ClassLoader loader) throws ReflectiveOperationException {
@@ -106,6 +116,82 @@ public final class FallbackHook implements IXposedHookLoadPackage {
             });
         }
         XposedBridge.log(LOG + "installed for odin MIUI 14.0.8, phone 0 only");
+    }
+
+    private static void installSettingsEntry(ClassLoader loader) {
+        try {
+            Class<?> fragment = Class.forName("com.android.phone.settings.MobileNetworkSettings"
+                    + "$MobileNetworkSettingsFragment", false, loader);
+            Class<?> preference = Class.forName("androidx.preference.Preference", false, loader);
+            Class<?> group = Class.forName("androidx.preference.PreferenceGroup", false, loader);
+            Class<?> connector = Class.forName("com.android.internal.telephony.euicc.EuiccConnector", false, loader);
+            Method bestLpa = connector.getDeclaredMethod("findBestComponent", PackageManager.class);
+            bestLpa.setAccessible(true);
+            Method update = fragment.getDeclaredMethod("updateEsimSettingView");
+            Method getContext = fragment.getMethod("getContext");
+            Method find = group.getMethod("findPreference", CharSequence.class);
+            Method add = group.getMethod("addPreference", preference);
+            Method remove = group.getMethod("removePreference", preference);
+            Field screen = field(fragment, "mPreferenceScreen");
+            Field category = field(fragment, "mPrefEsimSetting");
+            Field manage = field(fragment, "mPrefEsimManager");
+            Field hardwareSwitch = field(fragment, "mButtonEnableEsim");
+            XposedBridge.hookMethod(update, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.hasThrowable()) return;
+                    try {
+                        Object instance = param.thisObject;
+                        Object parent = screen.get(instance);
+                        Object section = category.get(instance);
+                        Object entry = manage.get(instance);
+                        Object toggle = hardwareSwitch.get(instance);
+                        if (parent == null || section == null || entry == null
+                                || find.invoke(parent, "esim_setting") != null) return;
+                        Context context = (Context) getContext.invoke(instance);
+                        if (!canManageRemovableCard(context, bestLpa)) return;
+
+                        // Restore the stock navigation preference after MIUI removes its category.
+                        if (toggle != null) remove.invoke(section, toggle);
+                        if (find.invoke(section, "preference_esim_manager") == null) add.invoke(section, entry);
+                        if (Boolean.TRUE.equals(add.invoke(parent, section))) {
+                            XposedBridge.log(SETTINGS_LOG + "restored native Manage eSIM entry");
+                        }
+                    } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                        XposedBridge.log(SETTINGS_LOG + "entry unavailable: " + error.getClass().getSimpleName());
+                    }
+                }
+            });
+            XposedBridge.log(SETTINGS_LOG + "installed");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            XposedBridge.log(SETTINGS_LOG + "hook unavailable: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static boolean canManageRemovableCard(Context context, Method bestLpa)
+            throws ReflectiveOperationException {
+        if (context == null) return false;
+        EuiccManager euicc = context.getSystemService(EuiccManager.class);
+        TelephonyManager telephony = context.getSystemService(TelephonyManager.class);
+        if (euicc == null || telephony == null || !euicc.isEnabled()
+                || Settings.Secure.getInt(context.getContentResolver(), "is_enable_esim_for_user", 0) != 1) {
+            return false;
+        }
+
+        List<UiccCardInfo> cards = telephony.getUiccCardsInfo();
+        if (cards == null) return false;
+        UiccCardInfo target = null;
+        for (UiccCardInfo card : cards) {
+            if (!card.isEuicc()) continue;
+            if (target != null || !card.isRemovable() || card.getPhysicalSlotIndex() != 0
+                    || card.getCardId() < 0 || card.getEid() == null || !card.getEid().matches("[0-9]{32}")) {
+                return false;
+            }
+            target = card;
+        }
+        if (target == null) return false;
+        ServiceInfo lpa = (ServiceInfo) bestLpa.invoke(null, context.getPackageManager());
+        return lpa != null && "com.miui.euicc".equals(lpa.packageName);
     }
 
     private static Field field(Class<?> type, String name) throws NoSuchFieldException {
