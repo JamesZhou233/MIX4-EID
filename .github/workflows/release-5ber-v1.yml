@@ -1,0 +1,159 @@
+name: Publish MIX 4 5ber v1.0.0
+on:
+  push:
+    branches: [xiaomi-lpa-slot-test]
+    paths: ['.github/workflows/release-5ber-v1.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: mix4-5ber-v1.0.0
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'JamesZhou233/MIX4-EID' && github.ref == 'refs/heads/xiaomi-lpa-slot-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      TAG: mix4-5ber-v1.0.0
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify repository and collect the tested APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh repo view "$GITHUB_REPOSITORY" --json visibility --jq .visibility)" = PRIVATE
+          mkdir -p incoming dist
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16408315662/zip" > incoming/system.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16405987865/zip" > incoming/xiaomi.zip
+          printf '%s\n' \
+            '33fd8d3a0af5265578fec3645bcb9858559837b0f7c139b8e21871d0c2363e9b  incoming/system.zip' \
+            'b3354a143fc9223bf571540d6d458e1ad41800f659f3895023051f9b9b9afc09  incoming/xiaomi.zip' |
+            sha256sum -c -
+          unzip -p incoming/system.zip MIX4-5ber-system-compat.apk > dist/MIX4-5ber-system-compat.apk
+          unzip -p incoming/xiaomi.zip MIX4-5ber-xiaomi-slot.apk > dist/MIX4-5ber-xiaomi-slot.apk
+          unzip -tq dist/MIX4-5ber-system-compat.apk
+          unzip -tq dist/MIX4-5ber-xiaomi-slot.apk
+      - name: Recreate the Magisk recovery ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 'https://github.com/tehcneko/XiaomiEsimLPA/releases/download/v4/XiaomiEsimLPA-v4.zip' -o incoming/upstream.zip ||
+            curl -fsSL --retry 2 'https://codeload.github.com/tehcneko/XiaomiEsimLPA/zip/refs/tags/v4' -o incoming/upstream.zip
+          cat > incoming/update-binary <<'MAGISK_INSTALLER'
+          #!/sbin/sh
+          
+          #################
+          # Initialization
+          #################
+          
+          umask 022
+          
+          # echo before loading util_functions
+          ui_print() { echo "$1"; }
+          
+          require_new_magisk() {
+            ui_print "*******************************"
+            ui_print " Please install Magisk v20.4+! "
+            ui_print "*******************************"
+            exit 1
+          }
+          
+          #########################
+          # Load util_functions.sh
+          #########################
+          
+          OUTFD=$2
+          ZIPFILE=$3
+          
+          mount /data 2>/dev/null
+          
+          [ -f /data/adb/magisk/util_functions.sh ] || require_new_magisk
+          . /data/adb/magisk/util_functions.sh
+          [ $MAGISK_VER_CODE -lt 20400 ] && require_new_magisk
+          
+          install_module
+          exit 0
+          MAGISK_INSTALLER
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+          members = {
+              "system/product/etc/permissions/privapp-permissions-euicc.xml":
+                  "31ca692c5ce815185a47ea6466ce221f19924efb321557a997c5149741b33b9d",
+              "system/product/etc/permissions/android.hardware.telephony.euicc.xml":
+                  "8d53f88013deec2eb40662814d8eaaad63723f3f1bebb02b417e85b48551efd7",
+              "system/product/priv-app/MIUIEsimLPA/MIUIEsimLPA.apk":
+                  "11a8c7f15a3b88b88d184d7a45aed2c7d88f265f1c3620a0b824e20af4d8d622",
+          }
+          with ZipFile("incoming/upstream.zip") as upstream:
+              originals = {}
+              for path, expected in members.items():
+                  matches = [name for name in upstream.namelist() if name == path or name.endswith("/" + path)]
+                  if len(matches) != 1:
+                      raise ValueError(f"Expected a unique upstream entry for {path}")
+                  contents = upstream.read(matches[0])
+                  if hashlib.sha256(contents).hexdigest() != expected:
+                      raise ValueError(f"Upstream payload differs from the tested file: {path}")
+                  originals[path] = contents
+
+          prop = (
+              "id=odin_miui_lpa_test\n"
+              "name=MIUI eSIM LPA (MIX 4)\n"
+              "version=v4-recovery\n"
+              "versionCode=4\n"
+              "author=tehcneko\n"
+              "description=Restore Xiaomi LPA on MIX 4 with the original signed APK and product permissions.\n"
+          )
+          installer = Path("incoming/update-binary").read_bytes()
+          assert hashlib.sha256(installer).hexdigest() == "bcf4b1d9913f3af17755569c853e0b5a75b8005f6a18eb3f86dadcc0e968c29d"
+          apk_path = next(path for path in originals if path.endswith(".apk"))
+          apk = originals.pop(apk_path)
+          entries = {
+              **originals,
+              "META-INF/com/google/android/update-binary": installer,
+              "META-INF/com/google/android/updater-script": b"#MAGISK\n",
+              "module.prop": prop.encode(),
+              apk_path: apk,
+          }
+          output = Path("dist/odin_miui_lpa_test-recovery.zip")
+          with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+              for name, contents in entries.items():
+                  member = ZipInfo(name)
+                  member.create_system = 3
+                  member.external_attr = (0o100755 if name.endswith("/update-binary") else 0o100644) << 16
+                  archive.writestr(member, contents, compress_type=ZIP_DEFLATED, compresslevel=9)
+          expected_zip = "45f8bdd96b839ebb3eee52b93788fb9fe4a944f5e1555e9b8085ee722e965c89"
+          assert hashlib.sha256(output.read_bytes()).hexdigest() == expected_zip
+          PY
+          unzip -tq dist/odin_miui_lpa_test-recovery.zip
+      - name: Publish and verify release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'RELEASE_NOTES'
+          ## 适用范围
+          
+          实测 Xiaomi MIX 4（odin）、MIUI V14.0.8.0.TKMCNXM（Android 13）、5ber Ultra 插在 SIM 1。MIUI 原生设置入口和套餐列表已验证。启用、停用、删除和下载套餐尚未逐项验证。
+          
+          ## Assets
+          
+          | 文件 | 安装方法 | 用途 |
+          | --- | --- | --- |
+          | `odin_miui_lpa_test-recovery.zip` | Magisk → 模块 → 从本地安装 | 挂载小米系统 LPA `com.miui.euicc`、权限和 eUICC 特性。 |
+          | `MIX4-5ber-system-compat.apk` | 直接安装 APK，再在 LSPosed 勾选 `com.android.phone` | 框架 AID 回退和 MIUI 原生「管理 eSIM」入口。 |
+          | `MIX4-5ber-xiaomi-slot.apk` | 直接安装 APK，再在 LSPosed 勾选 `com.miui.euicc` | 修正 5ber 卡槽并通过 Android 框架读取已安装套餐。 |
+          
+          [全新 Root MIX 4 的详细安装教程](https://github.com/JamesZhou233/MIX4-EID/blob/mix4-5ber-v1.0.0/README.md)
+          RELEASE_NOTES
+          gh release create "$TAG" \
+            dist/odin_miui_lpa_test-recovery.zip \
+            dist/MIX4-5ber-system-compat.apk \
+            dist/MIX4-5ber-xiaomi-slot.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'MIX 4 · 5ber Ultra 原生 eSIM v1.0.0' --notes-file release-notes.md
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft \
+            --jq '.url, (.assets[] | .name), .isDraft'
