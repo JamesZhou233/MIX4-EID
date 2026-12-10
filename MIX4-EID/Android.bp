@@ -1,0 +1,10 @@
+cc_binary {
+    name: "eid_probe",
+    srcs: ["eid_probe.cpp"],
+    vendor: true,
+    compile_multilib: "64",
+    shared_libs: ["libhidlbase", "libutils", "liblog",
+        "vendor.qti.hardware.radio.lpa@1.0",
+        "vendor.qti.hardware.radio.lpa@1.1"],
+    cflags: ["-Wall", "-Wextra"],
+}
