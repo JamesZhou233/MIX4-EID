@@ -6,6 +6,7 @@ import android.telephony.IccOpenLogicalChannelResponse;
 import android.telephony.TelephonyManager;
 import android.telephony.UiccCardInfo;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
@@ -76,8 +77,73 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
             });
             XposedBridge.log(LOG + "installed");
             installChannelHook(loader, getApp);
+            installProfileRoute(loader, getApp);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             XposedBridge.log(LOG + "incompatible LPA: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static void installProfileRoute(ClassLoader loader, Method getApp) {
+        try {
+            Class<?> profiles = Class.forName("p3.i", false, loader);
+            Class<?> job = Class.forName("p3.r", false, loader);
+            Class<?> jobBase = Class.forName("m3.c", false, loader);
+            Class<?> eidSource = Class.forName("v3.c", false, loader);
+            Method execute = job.getDeclaredMethod("b");
+            Method executeThroughFramework = job.getDeclaredMethod("h");
+            Method readSlotEid = eidSource.getDeclaredMethod("a", Context.class, int.class);
+            Field requestSlot = jobBase.getDeclaredField("b");
+            if (profiles.getSuperclass() != job || job.getSuperclass() != jobBase
+                    || execute.getReturnType() != Object.class
+                    || executeThroughFramework.getReturnType() != Object.class
+                    || readSlotEid.getReturnType() != String.class || requestSlot.getType() != int.class) {
+                XposedBridge.log(LOG + "framework profile hook: incompatible job signatures");
+                return;
+            }
+            executeThroughFramework.setAccessible(true);
+            requestSlot.setAccessible(true);
+
+            ThreadLocal<String> profileEid = new ThreadLocal<>();
+            XposedBridge.hookMethod(readSlotEid, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    String eid = profileEid.get();
+                    if (eid != null && Integer.valueOf(1).equals(param.args[1])) {
+                        // This SDK helper hardcodes slot 1 when preparing a framework request.
+                        param.setResult(eid);
+                    }
+                }
+            });
+            XposedBridge.hookMethod(execute, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                    Object request = param.thisObject;
+                    if (request.getClass() != profiles || requestSlot.getInt(request) != TARGET_SLOT) return;
+
+                    UiccCardInfo card = findTarget(getApp);
+                    if (card == null) {
+                        XposedBridge.log(LOG + "framework profile query skipped: no verified removable eUICC");
+                        return;
+                    }
+                    profileEid.set(card.getEid());
+                    try {
+                        XposedBridge.log(LOG + "framework profile query on physical slot 0");
+                        Object result = executeThroughFramework.invoke(request);
+                        param.setResult(result);
+                        XposedBridge.log(LOG + (result == null
+                                ? "framework profile query returned no result"
+                                : "framework profile query returned a result"));
+                    } catch (InvocationTargetException error) {
+                        XposedBridge.log(LOG + "framework profile query threw "
+                                + error.getTargetException().getClass().getSimpleName());
+                    } finally {
+                        profileEid.remove();
+                    }
+                }
+            });
+            XposedBridge.log(LOG + "framework profile hook installed");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            XposedBridge.log(LOG + "framework profile hook unavailable: " + error.getClass().getSimpleName());
         }
     }
 
