@@ -1,0 +1,5 @@
+<resources>
+    <string-array name="xposed_scope">
+        <item>im.angry.openeuicc</item>
+    </string-array>
+</resources>

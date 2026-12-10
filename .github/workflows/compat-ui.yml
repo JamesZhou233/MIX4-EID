@@ -1,0 +1,25 @@
+name: Build 5ber manage UI APK
+on:
+  push:
+    paths:
+      - 'compat-ui/**'
+      - '.github/workflows/compat-ui.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Android build tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Build and verify APK
+        run: bash compat-ui/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MIX4-5ber-manage-ui
+          path: compat-ui/dist/MIX4-5ber-manage-ui.apk
+          if-no-files-found: error
