@@ -1,8 +1,8 @@
 # Xiaomi MIX 4 · 5ber Ultra 原生 eSIM 管理
 
-在已经 Root 的 Xiaomi MIX 4 上，把插在卡槽 1 的 5ber Ultra 接入 MIUI 的「管理 eSIM」。实机验证版本为 **odin · MIUI V14.0.8.0.TKMCNXM · Android 13**。从「设置 → 双卡与移动网络 → 管理 eSIM」可以打开小米自己的套餐管理页面，测试卡连续两次返回了 7 条已装套餐。套餐数量由你的卡决定。套餐启用、停用、删除和新下载尚未逐项验证。
+在已经 Root 的 Xiaomi MIX 4 上，把插在卡槽 1 的 5ber Ultra 接入 MIUI 的「管理 eSIM」。实机验证版本为 **odin · MIUI V14.0.8.0.TKMCNXM · Android 13**。从「设置 → 双卡与移动网络 → 管理 eSIM」可以打开小米自己的套餐管理页面，测试卡连续两次返回了 7 条已装套餐。套餐数量由你的卡决定。v1.1.0 已在同一台 MIX 4 上实测通过套餐切换；套餐删除和下载尚未验证。
 
-[下载已编译模块](https://github.com/JamesZhou233/MIX4-EID/releases/tag/mix4-5ber-v1.0.0)
+[下载已编译模块](https://github.com/JamesZhou233/MIX4-EID/releases/tag/mix4-5ber-v1.1.0)
 
 ## 三个模块
 
@@ -10,9 +10,13 @@
 | --- | --- | --- | --- |
 | `odin_miui_lpa_test-recovery.zip` | Magisk，从本地安装 | 模块 ID `odin_miui_lpa_test`，提供系统应用 `com.miui.euicc` | 挂载小米 LPA 和相应权限配置，声明 Android eUICC 功能。 |
 | `MIX4-5ber-system-compat.apk` | Android 安装 APK，随后在 LSPosed 启用 | APK `dev.mix4.euicc`，只勾选 `com.android.phone` | 在槽 0 对标准 ISD-R AID 返回找不到时重试 5ber AID，帮助框架读取 EID。检测到符合条件的可拔插 eUICC 后，恢复 MIUI 原生「管理 eSIM」入口。 |
-| `MIX4-5ber-xiaomi-slot.apk` | Android 安装 APK，随后在 LSPosed 启用 | APK `dev.mix4.euicc.xiaomi.isdr`，只勾选 `com.miui.euicc` | 修正 Xiaomi LPA 的默认卡槽和 EID 查询，让套餐列表走小米 LPA 自带的 Android 框架读取路径。安装界面显示为 **MIX 4 Xiaomi LPA 5ber ISD-R**。 |
+| `MIX4-5ber-xiaomi-slot.apk` | Android 安装 APK，随后在 LSPosed 启用 | APK `dev.mix4.euicc.xiaomi.isdr`，只勾选 `com.miui.euicc` | 修正 Xiaomi LPA 的默认卡槽和 EID 查询，让套餐列表以及启用、停用请求走小米 LPA 自带的 Android 框架路径。安装界面显示为 **MIX 4 Xiaomi LPA 5ber ISD-R**。 |
 
 恢复 ZIP 使用 [tehcneko 的 XiaomiEsimLPA v4](https://github.com/tehcneko/XiaomiEsimLPA/releases/tag/v4) 的小米 APK 和权限配置。系统功能声明已包含在 ZIP 内，一台新机用这三个文件即可复现本教程。OpenEUICC 和 Qualcomm EID 探针不参与这条安装流程。MIUI 原生「管理 eSIM」入口仍使用小米原有导航和界面。
+
+## 从 v1.0.0 升级
+
+只更新 `MIX4-5ber-xiaomi-slot.apk`（`dev.mix4.euicc.xiaomi.isdr`）。保留系统兼容 APK 和 Magisk 恢复模块。若安装时提示签名冲突，只卸载 `dev.mix4.euicc.xiaomi.isdr` 再装新版。安装后确认 LSPosed 仍勾选 `com.miui.euicc`，然后重启。
 
 ## 全新的已 Root MIX 4 安装教程
 
@@ -64,7 +68,7 @@ adb reboot
 
 ### 5. 在 MIUI 设置里验证套餐
 
-打开 **设置 → 双卡与移动网络 → 管理 eSIM**。核对显示的套餐与你此前在 5ber 上安装的一致。如果入口一时未出现，可先通过系统入口打开同一管理流程：
+打开 **设置 → 双卡与移动网络 → 管理 eSIM**。核对显示的套餐与你此前在 5ber 上安装的一致。在页面启用或停用套餐后，重新打开页面确认状态已经刷新。如果入口一时未出现，可先通过系统入口打开同一管理流程：
 
 ```sh
 adb shell am start -W --user 0 \
@@ -78,7 +82,7 @@ adb shell dumpsys econtroller | grep 'mSelectedComponent'
 adb shell dumpsys activity service TelephonyDebugService |
   grep -oE 'mDefaultEuiccCardId[[:space:]]*[:=][[:space:]]*-?[0-9]+'
 adb logcat -d -b all -v brief |
-  grep -oEi 'MIX4-5ber Settings: (installed|restored native Manage eSIM entry)|MIX4-XiaomiLPA: framework profile query (on physical slot 0|returned a result|returned no result)|onSuccess: Profiles Size[[:space:]]*:[[:space:]]*[0-9]+' |
+  grep -oEi 'MIX4-5ber Settings: (installed|restored native Manage eSIM entry)|MIX4-XiaomiLPA: framework profile (query (on physical slot 0|returned a result|returned no result)|switch (on physical slot 0|completed|threw [A-Za-z]+))|onSuccess: Profiles Size[[:space:]]*:[[:space:]]*[0-9]+' |
   tail -n 25
 ```
 
@@ -87,6 +91,7 @@ adb logcat -d -b all -v brief |
 | `mSelectedComponent` 显示 `com.miui.euicc.services.XmLPAService` | Android 已选中小米 LPA。 |
 | `mDefaultEuiccCardId=0` | `0` 是有效卡 ID。若持续为 `-2`，检查卡是否在 SIM 1，以及系统兼容 APK 是否已注入 `com.android.phone`。 |
 | `framework profile query on physical slot 0` 后出现 `Profiles Size` | 框架套餐查询已触发，数字是本次读出的套餐条数。 |
+| `framework profile switch on physical slot 0` | 启用或停用请求进入框架路径。以界面中重新读取后的套餐状态为准。 |
 | `restored native Manage eSIM entry` | 补丁已将原生管理项放回 MIUI 设置。 |
 | 小米页面显示「未开启 eSIM 功能」 | 核对用户 0 的 `is_enable_esim_for_user` 是否为 `1`。 |
 | `com.miui.euicc` 无法加入 LSPosed 作用域 | 先查 APK 路径，再确认模块挂载和 LSPosed 的系统应用筛选。 |
