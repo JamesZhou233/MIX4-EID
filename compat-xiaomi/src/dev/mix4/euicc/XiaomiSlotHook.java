@@ -5,7 +5,9 @@ import android.os.Build;
 import android.telephony.IccOpenLogicalChannelResponse;
 import android.telephony.TelephonyManager;
 import android.telephony.UiccCardInfo;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.List;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -16,8 +18,8 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
     private static final String PACKAGE = "com.miui.euicc";
     private static final String LOG = "MIX4-XiaomiLPA: ";
     private static final int TARGET_SLOT = 0;
-    private static final String STANDARD_AID = "A0000005591010FFFFFFFF8900000100";
-    private static final String FIVEBER_AID = "A0000005591010FFFFFFFF8900050500";
+    private static final byte[] STANDARD_AID = aidBytes("A0000005591010FFFFFFFF8900000100");
+    private static final byte[] FIVEBER_AID = aidBytes("A0000005591010FFFFFFFF8900050500");
     private static final String XIAOMI_CHANNEL_CLASS = "z3.b";
 
     @Override
@@ -82,46 +84,83 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
     private static void installChannelHook(ClassLoader loader, Method getApp) {
         try {
             Class<?> channel = Class.forName(XIAOMI_CHANNEL_CLASS, false, loader);
-            if (channel.getDeclaredMethod("e").getReturnType() != void.class) return;
-            Method open = TelephonyManager.class.getDeclaredMethod("iccOpenLogicalChannelBySlot",
-                    int.class, String.class, int.class);
-            if (open.getReturnType() != IccOpenLogicalChannelResponse.class) return;
+            Class<?> baseChannel = channel.getSuperclass();
+            Method open = channel.getDeclaredMethod("e");
+            Field aid = baseChannel.getDeclaredField("a");
+            Field slot = channel.getDeclaredField("h");
+            Field response = channel.getDeclaredField("g");
+            if (!"j3.a".equals(baseChannel.getName()) || open.getReturnType() != void.class
+                    || aid.getType() != byte[].class || slot.getType() != int.class
+                    || response.getType() != IccOpenLogicalChannelResponse.class) {
+                XposedBridge.log(LOG + "direct 5ber ISD-R hook: incompatible channel fields");
+                return;
+            }
+            aid.setAccessible(true);
+            slot.setAccessible(true);
+            response.setAccessible(true);
+
+            // The Xiaomi SDK calls e() under the same monitor that protects its channel state.
+            ThreadLocal<OpenAttempt> currentAttempt = new ThreadLocal<>();
             XposedBridge.hookMethod(open, new XC_MethodHook() {
                 @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!Integer.valueOf(TARGET_SLOT).equals(param.args[0])
-                            || !STANDARD_AID.equals(param.args[1])
-                            || !isXiaomiChannelCall() || findTarget(getApp) == null) return;
-                    param.args[1] = FIVEBER_AID;
+                protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                    Object channel = param.thisObject;
+                    int slotId = slot.getInt(channel);
+                    byte[] originalAid = (byte[]) aid.get(channel);
+                    if (slotId != TARGET_SLOT || !Arrays.equals(originalAid, STANDARD_AID)) {
+                        XposedBridge.log(LOG + "direct 5ber ISD-R skipped: slot=" + slotId
+                                + " standardAid=" + Arrays.equals(originalAid, STANDARD_AID));
+                        return;
+                    }
+                    if (findTarget(getApp) == null) {
+                        XposedBridge.log(LOG + "direct 5ber ISD-R skipped: no verified removable eUICC");
+                        return;
+                    }
+
+                    OpenAttempt attempt = new OpenAttempt(originalAid, response.get(channel));
+                    aid.set(channel, FIVEBER_AID.clone());
+                    currentAttempt.set(attempt);
                     XposedBridge.log(LOG + "opening 5ber ISD-R on physical slot 0");
                 }
 
                 @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (!Integer.valueOf(TARGET_SLOT).equals(param.args[0])
-                            || !FIVEBER_AID.equals(param.args[1]) || !isXiaomiChannelCall()) return;
-                    if (param.hasThrowable() || !(param.getResult() instanceof IccOpenLogicalChannelResponse)) {
+                protected void afterHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                    OpenAttempt attempt = currentAttempt.get();
+                    if (attempt == null) return;
+                    currentAttempt.remove();
+                    aid.set(param.thisObject, attempt.originalAid);
+                    Object result = response.get(param.thisObject);
+                    if (!(result instanceof IccOpenLogicalChannelResponse) || result == attempt.previousResponse) {
                         XposedBridge.log(LOG + "5ber ISD-R open did not return a channel response");
                         return;
                     }
-                    IccOpenLogicalChannelResponse response = (IccOpenLogicalChannelResponse) param.getResult();
-                    XposedBridge.log(LOG + "5ber ISD-R channel=" + response.getChannel()
-                            + " status=" + response.getStatus());
+                    IccOpenLogicalChannelResponse openResponse = (IccOpenLogicalChannelResponse) result;
+                    XposedBridge.log(LOG + "5ber ISD-R channel=" + openResponse.getChannel()
+                            + " status=" + openResponse.getStatus());
                 }
             });
-            XposedBridge.log(LOG + "5ber ISD-R hook installed");
+            XposedBridge.log(LOG + "direct 5ber ISD-R hook installed");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            XposedBridge.log(LOG + "5ber ISD-R hook unavailable: " + error.getClass().getSimpleName());
+            XposedBridge.log(LOG + "direct 5ber ISD-R hook unavailable: " + error.getClass().getSimpleName());
         }
     }
 
-    private static boolean isXiaomiChannelCall() {
-        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
-            if (XIAOMI_CHANNEL_CLASS.equals(frame.getClassName()) && "e".equals(frame.getMethodName())) {
-                return true;
-            }
+    private static final class OpenAttempt {
+        final byte[] originalAid;
+        final Object previousResponse;
+
+        OpenAttempt(byte[] originalAid, Object previousResponse) {
+            this.originalAid = originalAid;
+            this.previousResponse = previousResponse;
         }
-        return false;
+    }
+
+    private static byte[] aidBytes(String hex) {
+        byte[] bytes = new byte[hex.length() / 2];
+        for (int index = 0; index < bytes.length; index++) {
+            bytes[index] = (byte) Integer.parseInt(hex.substring(index * 2, index * 2 + 2), 16);
+        }
+        return bytes;
     }
 
     private static UiccCardInfo findTarget(Method getApp) {
