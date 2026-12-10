@@ -86,6 +86,7 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
     private static void installProfileRoute(ClassLoader loader, Method getApp) {
         try {
             Class<?> profiles = Class.forName("p3.i", false, loader);
+            Class<?> changeProfileState = Class.forName("p3.s", false, loader);
             Class<?> job = Class.forName("p3.r", false, loader);
             Class<?> jobBase = Class.forName("m3.c", false, loader);
             Class<?> eidSource = Class.forName("v3.c", false, loader);
@@ -93,7 +94,8 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
             Method executeThroughFramework = job.getDeclaredMethod("h");
             Method readSlotEid = eidSource.getDeclaredMethod("a", Context.class, int.class);
             Field requestSlot = jobBase.getDeclaredField("b");
-            if (profiles.getSuperclass() != job || job.getSuperclass() != jobBase
+            if (profiles.getSuperclass() != job || changeProfileState.getSuperclass() != job
+                    || job.getSuperclass() != jobBase
                     || execute.getReturnType() != Object.class
                     || executeThroughFramework.getReturnType() != Object.class
                     || readSlotEid.getReturnType() != String.class || requestSlot.getType() != int.class) {
@@ -118,24 +120,31 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
                     Object request = param.thisObject;
-                    if (request.getClass() != profiles || requestSlot.getInt(request) != TARGET_SLOT) return;
+                    boolean switching = request.getClass() == changeProfileState;
+                    if ((!switching && request.getClass() != profiles)
+                            || requestSlot.getInt(request) != TARGET_SLOT) return;
+                    String operation = switching ? "framework profile switch" : "framework profile query";
 
                     UiccCardInfo card = findTarget(getApp);
                     if (card == null) {
-                        XposedBridge.log(LOG + "framework profile query skipped: no verified removable eUICC");
+                        XposedBridge.log(LOG + operation + " skipped: no verified removable eUICC");
                         return;
                     }
                     profileEid.set(card.getEid());
                     try {
-                        XposedBridge.log(LOG + "framework profile query on physical slot 0");
+                        XposedBridge.log(LOG + operation + " on physical slot 0");
                         Object result = executeThroughFramework.invoke(request);
                         param.setResult(result);
-                        XposedBridge.log(LOG + (result == null
-                                ? "framework profile query returned no result"
-                                : "framework profile query returned a result"));
+                        if (switching) {
+                            XposedBridge.log(LOG + operation + " completed");
+                        } else {
+                            XposedBridge.log(LOG + operation + (result == null
+                                    ? " returned no result" : " returned a result"));
+                        }
                     } catch (InvocationTargetException error) {
-                        XposedBridge.log(LOG + "framework profile query threw "
-                                + error.getTargetException().getClass().getSimpleName());
+                        Throwable failure = error.getTargetException();
+                        XposedBridge.log(LOG + operation + " threw " + failure.getClass().getSimpleName());
+                        if (switching) param.setThrowable(failure);
                     } finally {
                         profileEid.remove();
                     }
