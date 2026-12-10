@@ -18,7 +18,9 @@
 
 ### 1. 核对机型、ROM 和卡槽
 
-确认 Magisk 可用，并且你已经安装了与当前系统兼容的 LSPosed。LSPosed 管理器应显示框架已激活。如果用的是 Zygisk 版 LSPosed，确认 Magisk 的 Zygisk 已开启。用电脑 ADB 或手机 Termux 已连接的无线 ADB 执行：
+确认 Magisk 已识别当前 Root。新机还没装 LSPosed 时，先在 Magisk 设置里开启 **Zygisk** 并重启，下载支持 Android 13 的 **Zygisk 版 LSPosed ZIP**，在 Magisk「模块 → 从本地安装」刷入并重启。通过 LSPosed 通知打开管理器，确认框架显示已激活。已经有可用 LSPosed 的设备可以直接继续。 [LSPosed 安装说明](https://github.com/LSPosed/LSPosed/wiki/How-to-use-it)
+
+在电脑打开 ADB，手机开启 USB 调试并确认调试授权。也可使用手机 Termux，先在开发者选项完成无线调试配对和连接。先用 `adb devices` 确认手机在线，然后执行：
 
 ```sh
 adb shell getprop ro.product.device
