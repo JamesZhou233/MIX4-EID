@@ -6,7 +6,6 @@ public abstract class XC_MethodHook {
         public Object thisObject;
         public Object[] args;
         public void setResult(Object value) { throw new AssertionError(); }
-        public Object getResult() { throw new AssertionError(); }
         public boolean hasThrowable() { throw new AssertionError(); }
     }
     public final class Unhook {}
