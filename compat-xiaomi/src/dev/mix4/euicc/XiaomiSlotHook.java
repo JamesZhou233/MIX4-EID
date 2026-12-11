@@ -9,6 +9,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -20,7 +22,8 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
     private static final String LOG = "MIX4-XiaomiLPA: ";
     private static final int TARGET_SLOT = 0;
     private static final byte[] STANDARD_AID = aidBytes("A0000005591010FFFFFFFF8900000100");
-    private static final byte[] FIVEBER_AID = aidBytes("A0000005591010FFFFFFFF8900050500");
+    private static final String FIVEBER_AID_HEX = "A0000005591010FFFFFFFF8900050500";
+    private static final byte[] FIVEBER_AID = aidBytes(FIVEBER_AID_HEX);
     private static final String XIAOMI_CHANNEL_CLASS = "z3.b";
 
     @Override
@@ -164,18 +167,22 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
             Field aid = baseChannel.getDeclaredField("a");
             Field slot = channel.getDeclaredField("h");
             Field response = channel.getDeclaredField("g");
+            Field telephony = channel.getDeclaredField("f");
             if (!"j3.a".equals(baseChannel.getName()) || open.getReturnType() != void.class
                     || aid.getType() != byte[].class || slot.getType() != int.class
-                    || response.getType() != IccOpenLogicalChannelResponse.class) {
+                    || response.getType() != IccOpenLogicalChannelResponse.class
+                    || telephony.getType() != TelephonyManager.class) {
                 XposedBridge.log(LOG + "direct 5ber ISD-R hook: incompatible channel fields");
                 return;
             }
             aid.setAccessible(true);
             slot.setAccessible(true);
             response.setAccessible(true);
+            telephony.setAccessible(true);
 
             // The Xiaomi SDK calls e() under the same monitor that protects its channel state.
             ThreadLocal<OpenAttempt> currentAttempt = new ThreadLocal<>();
+            Set<Method> interceptedMethods = new HashSet<>();
             XposedBridge.hookMethod(open, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
@@ -192,6 +199,7 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                         return;
                     }
 
+                    installSelectMode(telephony.get(channel), currentAttempt, interceptedMethods);
                     OpenAttempt attempt = new OpenAttempt(originalAid, response.get(channel));
                     aid.set(channel, FIVEBER_AID.clone());
                     currentAttempt.set(attempt);
@@ -214,9 +222,46 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                             + " status=" + openResponse.getStatus());
                 }
             });
+            XposedBridge.log(LOG + "download select diagnostic installed");
             XposedBridge.log(LOG + "direct 5ber ISD-R hook installed");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             XposedBridge.log(LOG + "direct 5ber ISD-R hook unavailable: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static void installSelectMode(Object service, ThreadLocal<OpenAttempt> attempt,
+                                          Set<Method> interceptedMethods) {
+        if (service == null) {
+            XposedBridge.log(LOG + "download select: TelephonyManager missing");
+            return;
+        }
+        try {
+            Method open = service.getClass().getMethod("iccOpenLogicalChannelBySlot",
+                    int.class, String.class, int.class);
+            if (open.getReturnType() != IccOpenLogicalChannelResponse.class) return;
+            synchronized (interceptedMethods) {
+                if (interceptedMethods.contains(open)) return;
+                XposedBridge.hookMethod(open, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (attempt.get() == null || !Integer.valueOf(TARGET_SLOT).equals(param.args[0])) {
+                            return;
+                        }
+                        if (!FIVEBER_AID_HEX.equalsIgnoreCase((String) param.args[1])) {
+                            XposedBridge.log(LOG + "download select: unexpected AID");
+                            return;
+                        }
+                        XposedBridge.log(LOG + "download select: original P2=" + param.args[2]);
+                        if (Integer.valueOf(4).equals(param.args[2])) {
+                            param.args[2] = 0;
+                            XposedBridge.log(LOG + "download select: sent P2=0");
+                        }
+                    }
+                });
+                interceptedMethods.add(open);
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            XposedBridge.log(LOG + "download select unavailable: " + error.getClass().getSimpleName());
         }
     }
 
