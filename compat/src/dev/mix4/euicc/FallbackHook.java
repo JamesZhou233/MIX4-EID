@@ -47,6 +47,7 @@ public final class FallbackHook implements IXposedHookLoadPackage {
             XposedBridge.log(LOG + "incompatible framework: " + error.getClass().getSimpleName());
         }
         installSettingsEntry(process.classLoader);
+        installXiaomiSelectMode(process.classLoader);
     }
 
     private void install(ClassLoader loader) throws ReflectiveOperationException {
@@ -116,6 +117,58 @@ public final class FallbackHook implements IXposedHookLoadPackage {
             });
         }
         XposedBridge.log(LOG + "installed for odin MIUI 14.0.8, phone 0 only");
+    }
+
+    private static void installXiaomiSelectMode(ClassLoader loader) {
+        try {
+            Class<?> manager = Class.forName("com.android.phone.PhoneInterfaceManager", false, loader);
+            Class<?> phone = Class.forName("com.android.internal.telephony.Phone", false, loader);
+            Class<?> request = Class.forName("com.android.internal.telephony.IccLogicalChannelRequest", false, loader);
+            Method open = manager.getDeclaredMethod("iccOpenLogicalChannelWithPermission", phone, request);
+            Field aid = field(request, "aid");
+            Field caller = field(request, "callingPackage");
+            Field slot = field(request, "slotIndex");
+            Field p2 = field(request, "p2");
+            if (open.getReturnType() != IccOpenLogicalChannelResponse.class
+                    || aid.getType() != String.class || caller.getType() != String.class
+                    || slot.getType() != int.class || p2.getType() != int.class) {
+                XposedBridge.log(LOG + "Xiaomi select mode hook: incompatible signatures");
+                return;
+            }
+
+            // This platform entry runs after the caller and slot have been validated by TeleService.
+            XposedBridge.hookMethod(open, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                    Object channelRequest = param.args[1];
+                    if (!isXiaomiFiveberRequest(channelRequest) || p2.getInt(channelRequest) != 4) return;
+                    p2.setInt(channelRequest, 0);
+                    XposedBridge.log(LOG + "Xiaomi 5ber slot 0 select P2=0");
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                    Object channelRequest = param.args[1];
+                    if (!isXiaomiFiveberRequest(channelRequest) || p2.getInt(channelRequest) != 0) return;
+                    if (param.hasThrowable() || !(param.getResult() instanceof IccOpenLogicalChannelResponse)) {
+                        XposedBridge.log(LOG + "Xiaomi 5ber select returned no response");
+                        return;
+                    }
+                    IccOpenLogicalChannelResponse response = (IccOpenLogicalChannelResponse) param.getResult();
+                    XposedBridge.log(LOG + "Xiaomi 5ber select channel=" + response.getChannel()
+                            + " status=" + response.getStatus());
+                }
+
+                private boolean isXiaomiFiveberRequest(Object candidate) throws IllegalAccessException {
+                    return candidate != null && slot.getInt(candidate) == 0
+                            && "com.miui.euicc".equals(caller.get(candidate))
+                            && FIVEBER.equals(aid.get(candidate));
+                }
+            });
+            XposedBridge.log(LOG + "Xiaomi select mode hook installed");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            XposedBridge.log(LOG + "Xiaomi select mode hook unavailable: " + error.getClass().getSimpleName());
+        }
     }
 
     private static void installSettingsEntry(ClassLoader loader) {
