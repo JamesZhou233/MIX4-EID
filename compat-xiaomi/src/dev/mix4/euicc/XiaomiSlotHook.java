@@ -5,6 +5,7 @@ import android.os.Build;
 import android.telephony.IccOpenLogicalChannelResponse;
 import android.telephony.TelephonyManager;
 import android.telephony.UiccCardInfo;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -12,6 +13,8 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -109,10 +112,12 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
             requestSlot.setAccessible(true);
 
             ThreadLocal<String> profileEid = new ThreadLocal<>();
+            ThreadLocal<String> downloadEid = new ThreadLocal<>();
             XposedBridge.hookMethod(readSlotEid, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     String eid = profileEid.get();
+                    if (eid == null) eid = downloadEid.get();
                     if (eid != null && Integer.valueOf(1).equals(param.args[1])) {
                         // This SDK helper hardcodes slot 1 when preparing a framework request.
                         param.setResult(eid);
@@ -154,8 +159,138 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                 }
             });
             XposedBridge.log(LOG + "framework profile hook installed");
+            installDownloadRoute(loader, getApp, job, jobBase, requestSlot, execute,
+                    executeThroughFramework, downloadEid);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             XposedBridge.log(LOG + "framework profile hook unavailable: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static void installDownloadRoute(ClassLoader loader, Method getApp, Class<?> job,
+                                             Class<?> jobBase, Field requestSlot, Method execute,
+                                             Method frameworkExecute, ThreadLocal<String> downloadEid) {
+        try {
+            String protocol = PACKAGE + ".core.internal.protocol.";
+            Class<?> agent = Class.forName(PACKAGE + ".profileassistant.internal.AgentService", false, loader);
+            Class<?> progress = Class.forName(PACKAGE + ".core.b", false, loader);
+            Class<?> activation = Class.forName(protocol + "models.ActivationCode", false, loader);
+            Class<?> target = Class.forName(protocol + "DownloadConfiguration$TargetServer", false, loader);
+            Method add = agent.getDeclaredMethod("q", progress, long.class, activation, String.class,
+                    target, int.class, boolean.class);
+
+            Class<?> versionProbe = Class.forName("l3.b", false, loader);
+            Class<?> info1 = Class.forName(protocol + "phase.models.EuiccInfo1", false, loader);
+            Class<?> framework = Class.forName("q3.g", false, loader);
+            Class<?> command = Class.forName("q3.b", false, loader);
+            Class<?> readInfo1 = Class.forName("q3.k", false, loader);
+            Method detectVersion = versionProbe.getDeclaredMethod("a", int.class);
+            Method getVersion = info1.getDeclaredMethod("getSvn");
+            Constructor<?> parseInfo1 = info1.getDeclaredConstructor(byte[].class);
+            Method frameworkInstance = framework.getDeclaredMethod("a");
+            Method send = framework.getDeclaredMethod("b", command);
+            Constructor<?> infoRequest = readInfo1.getDeclaredConstructor(int.class);
+            Class<?> packageJob = Class.forName("p3.l", false, loader);
+            Method loadPackage = packageJob.getDeclaredMethod("g");
+            Method loadPackageThroughFramework = packageJob.getDeclaredMethod("h");
+            if (add.getReturnType() != void.class || detectVersion.getReturnType() != getVersion.getReturnType()
+                    || !command.isAssignableFrom(readInfo1) || packageJob.getSuperclass() != jobBase
+                    || loadPackage.getReturnType() != byte[].class
+                    || loadPackageThroughFramework.getReturnType() != byte[].class) {
+                XposedBridge.log(LOG + "framework download hook: incompatible job signatures");
+                return;
+            }
+            for (Method method : new Method[]{getVersion, frameworkInstance, send, loadPackageThroughFramework}) {
+                method.setAccessible(true);
+            }
+            parseInfo1.setAccessible(true);
+            infoRequest.setAccessible(true);
+
+            Map<Class<?>, String> steps = new HashMap<>();
+            String[][] jobs = {
+                    {"p3.h", "card info"}, {"p3.f", "challenge"}, {"p3.b", "authenticate server"},
+                    {"p3.m", "prepare download"}, {"p3.c", "cancel session"},
+                    {"p3.j", "policy rules"}, {"p3.k", "list notifications"},
+                    {"p3.o", "retrieve notification"}, {"p3.n", "acknowledge notification"}
+            };
+            for (String[] entry : jobs) {
+                Class<?> type = Class.forName(entry[0], false, loader);
+                if (type.getSuperclass() != job) {
+                    XposedBridge.log(LOG + "framework download hook: incompatible step " + entry[1]);
+                    return;
+                }
+                steps.put(type, entry[1]);
+            }
+
+            XposedBridge.hookMethod(add, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args[2] == null || downloadEid.get() != null) return;
+                    int slotId = (Integer) param.args[5];
+                    if (slotId != TARGET_SLOT && slotId != 1) return;
+                    UiccCardInfo card = findTarget(getApp);
+                    if (card == null) return;
+
+                    // The activation-code flow can still default to slot 1 on this LPA.
+                    param.args[5] = TARGET_SLOT;
+                    downloadEid.set(card.getEid());
+                    XposedBridge.log(LOG + "framework download: selected slot 0");
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    downloadEid.remove();
+                }
+            });
+            XposedBridge.hookMethod(detectVersion, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (downloadEid.get() == null || !Integer.valueOf(TARGET_SLOT).equals(param.args[0])) return;
+                    try {
+                        Object manager = frameworkInstance.invoke(null);
+                        Object request = infoRequest.newInstance(TARGET_SLOT);
+                        byte[] bytes = (byte[]) send.invoke(manager, request);
+                        Object version = getVersion.invoke(parseInfo1.newInstance((Object) bytes));
+                        if (version == null) return;
+                        param.setResult(version);
+                        XposedBridge.log(LOG + "framework download: card version read");
+                    } catch (ReflectiveOperationException | RuntimeException error) {
+                        XposedBridge.log(LOG + "framework download: card version read failed "
+                                + error.getClass().getSimpleName());
+                    }
+                }
+            });
+            XposedBridge.hookMethod(execute, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                    if (downloadEid.get() == null || requestSlot.getInt(param.thisObject) != TARGET_SLOT) return;
+                    String step = steps.get(param.thisObject.getClass());
+                    if (step != null) runDownloadStep(param, frameworkExecute, step);
+                }
+            });
+            XposedBridge.hookMethod(loadPackage, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
+                    if (downloadEid.get() != null && requestSlot.getInt(param.thisObject) == TARGET_SLOT) {
+                        runDownloadStep(param, loadPackageThroughFramework, "load profile package");
+                    }
+                }
+            });
+            XposedBridge.log(LOG + "framework download hook installed");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            XposedBridge.log(LOG + "framework download hook unavailable: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static void runDownloadStep(XC_MethodHook.MethodHookParam param, Method framework, String step) {
+        XposedBridge.log(LOG + "framework download: " + step);
+        try {
+            param.setResult(framework.invoke(param.thisObject));
+        } catch (InvocationTargetException error) {
+            param.setThrowable(error.getTargetException());
+            XposedBridge.log(LOG + "framework download failed: " + step);
+        } catch (IllegalAccessException error) {
+            param.setThrowable(error);
+            XposedBridge.log(LOG + "framework download unavailable: " + step);
         }
     }
 
