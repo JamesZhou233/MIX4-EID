@@ -86,8 +86,61 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
             XposedBridge.log(LOG + "installed");
             installChannelHook(loader, getApp);
             installProfileRoute(loader, getApp);
+            installNicknameUiRoute(loader, getApp, sim);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             XposedBridge.log(LOG + "incompatible LPA: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static void installNicknameUiRoute(ClassLoader loader, Method getApp, Class<?> sim) {
+        try {
+            Class<?> presenter = Class.forName(PACKAGE + ".ui.mvp.presenter.ESimControllerPresenter",
+                    false, loader);
+            Class<?> profile = Class.forName(PACKAGE + ".profileassistant.android.AndroidProfile", false, loader);
+            Method edit = presenter.getDeclaredMethod("E", int.class, String.class, profile);
+            Method renameSubscription = sim.getDeclaredMethod("x", String.class, int.class);
+            Class<?> profileApi = Class.forName(PACKAGE + ".core.e", false, loader);
+            Method profileSlot = profileApi.getMethod("g");
+            if (!profileApi.isAssignableFrom(profile) || edit.getReturnType() != void.class
+                    || renameSubscription.getReturnType() != boolean.class || profileSlot.getReturnType() != int.class) {
+                XposedBridge.log(LOG + "nickname UI hook: incompatible signatures");
+                return;
+            }
+            profileSlot.setAccessible(true);
+            ThreadLocal<Boolean> verifiedEdit = new ThreadLocal<>();
+
+            XposedBridge.hookMethod(renameSubscription, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!Boolean.TRUE.equals(verifiedEdit.get())) return;
+                    // Select the presenter's existing card-level fallback instead of writing a local display name.
+                    param.setResult(false);
+                    XposedBridge.log(LOG + "nickname UI: using card rename fallback");
+                }
+            });
+            XposedBridge.hookMethod(edit, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) throws ReflectiveOperationException {
+                    Object entry = param.args[2];
+                    if (entry == null) {
+                        XposedBridge.log(LOG + "nickname UI: no profile");
+                        return;
+                    }
+                    Object slot = profileSlot.invoke(entry);
+                    XposedBridge.log(LOG + "nickname UI: requested slot=" + slot);
+                    if (Integer.valueOf(TARGET_SLOT).equals(slot) && findTarget(getApp) != null) {
+                        verifiedEdit.set(Boolean.TRUE);
+                    }
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    verifiedEdit.remove();
+                }
+            });
+            XposedBridge.log(LOG + "nickname UI hook installed");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            XposedBridge.log(LOG + "nickname UI hook unavailable: " + error.getClass().getSimpleName());
         }
     }
 
