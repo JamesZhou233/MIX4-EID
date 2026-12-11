@@ -131,9 +131,12 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                 protected void beforeHookedMethod(MethodHookParam param) throws IllegalAccessException {
                     Object request = param.thisObject;
                     boolean switching = request.getClass() == changeProfileState;
-                    if ((!switching && request.getClass() != profiles)
+                    // p3.q is Xiaomi's setNickname job, using q3.w on the framework path.
+                    boolean renaming = "p3.q".equals(request.getClass().getName());
+                    boolean mutating = switching || renaming;
+                    if ((!mutating && request.getClass() != profiles)
                             || requestSlot.getInt(request) != TARGET_SLOT) return;
-                    String operation = switching ? "framework profile switch" : "framework profile query";
+                    String operation = "framework profile " + (renaming ? "nickname" : switching ? "switch" : "query");
 
                     UiccCardInfo card = findTarget(getApp);
                     if (card == null) {
@@ -145,7 +148,7 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                         XposedBridge.log(LOG + operation + " on physical slot 0");
                         Object result = executeThroughFramework.invoke(request);
                         param.setResult(result);
-                        if (switching) {
+                        if (mutating) {
                             XposedBridge.log(LOG + operation + " completed");
                         } else {
                             XposedBridge.log(LOG + operation + (result == null
@@ -154,7 +157,7 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                     } catch (InvocationTargetException error) {
                         Throwable failure = error.getTargetException();
                         XposedBridge.log(LOG + operation + " threw " + failure.getClass().getSimpleName());
-                        if (switching) param.setThrowable(failure);
+                        if (mutating) param.setThrowable(failure);
                     } finally {
                         profileEid.remove();
                     }
