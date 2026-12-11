@@ -173,28 +173,22 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                                              Method frameworkExecute, ThreadLocal<String> downloadEid) {
         try {
             String protocol = PACKAGE + ".core.internal.protocol.";
-            Class<?> agent = Class.forName(PACKAGE + ".profileassistant.internal.AgentService", false, loader);
-            Class<?> progress = Class.forName(PACKAGE + ".core.b", false, loader);
-            Class<?> activation = Class.forName(protocol + "models.ActivationCode", false, loader);
-            Class<?> target = Class.forName(protocol + "DownloadConfiguration$TargetServer", false, loader);
-            Method add = agent.getDeclaredMethod("q", progress, long.class, activation, String.class,
-                    target, int.class, boolean.class);
-
-            Class<?> versionProbe = Class.forName("l3.b", false, loader);
-            Class<?> info1 = Class.forName(protocol + "phase.models.EuiccInfo1", false, loader);
-            Class<?> framework = Class.forName("q3.g", false, loader);
-            Class<?> command = Class.forName("q3.b", false, loader);
-            Class<?> readInfo1 = Class.forName("q3.k", false, loader);
+            Class<?> versionProbe = downloadClass(loader, "l3.b");
+            Class<?> info1 = downloadClass(loader, protocol + "phase.models.EuiccInfo1");
+            Class<?> framework = downloadClass(loader, "q3.g");
+            Class<?> command = downloadClass(loader, "q3.b");
+            installDownloadTrace(loader, getApp, downloadEid, command);
+            Class<?> readInfo1 = downloadClass(loader, "q3.k");
             Method detectVersion = versionProbe.getDeclaredMethod("a", int.class);
             Method getVersion = info1.getDeclaredMethod("getSvn");
             Constructor<?> parseInfo1 = info1.getDeclaredConstructor(byte[].class);
             Method frameworkInstance = framework.getDeclaredMethod("a");
             Method send = framework.getDeclaredMethod("b", command);
             Constructor<?> infoRequest = readInfo1.getDeclaredConstructor(int.class);
-            Class<?> packageJob = Class.forName("p3.l", false, loader);
+            Class<?> packageJob = downloadClass(loader, "p3.l");
             Method loadPackage = packageJob.getDeclaredMethod("g");
             Method loadPackageThroughFramework = packageJob.getDeclaredMethod("h");
-            if (add.getReturnType() != void.class || detectVersion.getReturnType() != getVersion.getReturnType()
+            if (detectVersion.getReturnType() != getVersion.getReturnType()
                     || !command.isAssignableFrom(readInfo1) || packageJob.getSuperclass() != jobBase
                     || loadPackage.getReturnType() != byte[].class
                     || loadPackageThroughFramework.getReturnType() != byte[].class) {
@@ -215,7 +209,7 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                     {"p3.o", "retrieve notification"}, {"p3.n", "acknowledge notification"}
             };
             for (String[] entry : jobs) {
-                Class<?> type = Class.forName(entry[0], false, loader);
+                Class<?> type = downloadClass(loader, entry[0]);
                 if (type.getSuperclass() != job) {
                     XposedBridge.log(LOG + "framework download hook: incompatible step " + entry[1]);
                     return;
@@ -223,36 +217,6 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                 steps.put(type, entry[1]);
             }
 
-            installDownloadTrace(loader, getApp, downloadEid, command);
-            XposedBridge.hookMethod(add, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    int slotId = (Integer) param.args[5];
-                    XposedBridge.log(LOG + "framework download: agent slot=" + slotId
-                            + " activation-present=" + (param.args[2] != null));
-                    if (param.args[2] == null || downloadEid.get() != null) return;
-                    if (slotId != TARGET_SLOT && slotId != 1) return;
-                    UiccCardInfo card = findTarget(getApp);
-                    if (card == null) {
-                        XposedBridge.log(LOG + "framework download: no verified removable eUICC");
-                        return;
-                    }
-
-                    // The activation-code flow can still default to slot 1 on this LPA.
-                    param.args[5] = TARGET_SLOT;
-                    downloadEid.set(card.getEid());
-                    XposedBridge.log(LOG + "framework download: selected slot 0");
-                }
-
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (downloadEid.get() != null) {
-                        XposedBridge.log(LOG + "framework download: agent returned"
-                                + " threw=" + param.hasThrowable());
-                        downloadEid.remove();
-                    }
-                }
-            });
             XposedBridge.hookMethod(detectVersion, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -290,6 +254,47 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                     }
                 }
             });
+            XposedBridge.log(LOG + "framework download: metadata and card steps installed");
+            Class<?> agent = downloadClass(loader, PACKAGE + ".profileassistant.internal.AgentService");
+            Class<?> progress = downloadClass(loader, PACKAGE + ".core.b");
+            Class<?> activation = downloadClass(loader, protocol + "models.ActivationCode");
+            Class<?> target = downloadClass(loader, protocol + "DownloadConfiguration$TargetServer");
+            Method add = agent.getDeclaredMethod("q", progress, long.class, activation, String.class,
+                    target, int.class, boolean.class);
+
+            if (add.getReturnType() != void.class) {
+                XposedBridge.log(LOG + "framework download: incompatible agent entry");
+                return;
+            }
+            XposedBridge.hookMethod(add, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    int slotId = (Integer) param.args[5];
+                    XposedBridge.log(LOG + "framework download: agent slot=" + slotId
+                            + " activation-present=" + (param.args[2] != null));
+                    if (param.args[2] == null || downloadEid.get() != null) return;
+                    if (slotId != TARGET_SLOT && slotId != 1) return;
+                    UiccCardInfo card = findTarget(getApp);
+                    if (card == null) {
+                        XposedBridge.log(LOG + "framework download: no verified removable eUICC");
+                        return;
+                    }
+
+                    // The activation-code flow can still default to slot 1 on this LPA.
+                    param.args[5] = TARGET_SLOT;
+                    downloadEid.set(card.getEid());
+                    XposedBridge.log(LOG + "framework download: selected slot 0");
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (downloadEid.get() != null) {
+                        XposedBridge.log(LOG + "framework download: agent returned"
+                                + " threw=" + param.hasThrowable());
+                        downloadEid.remove();
+                    }
+                }
+            });
             XposedBridge.log(LOG + "framework download hook installed");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             XposedBridge.log(LOG + "framework download hook unavailable: " + error.getClass().getSimpleName());
@@ -299,9 +304,9 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
     private static void installDownloadTrace(ClassLoader loader, Method getApp, ThreadLocal<String> eid,
                                              Class<?> command) {
         try {
-            Class<?> service = Class.forName(PACKAGE + ".services.XmLPAService", false, loader);
+            Class<?> service = downloadClass(loader, PACKAGE + ".services.XmLPAService");
             Method metadata = service.getDeclaredMethod("n", DownloadableSubscription.class);
-            Class<?> slots = Class.forName("k4.b", false, loader);
+            Class<?> slots = downloadClass(loader, "k4.b");
             Method defaultSlot = slots.getDeclaredMethod("a");
             if (metadata.getReturnType() != DownloadableSubscription.class
                     || defaultSlot.getReturnType() != int.class) return;
@@ -355,7 +360,7 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                 });
             }
 
-            Class<?> callback = Class.forName("q3.b$a", false, loader);
+            Class<?> callback = downloadClass(loader, "q3.b$a");
             Field owner = callback.getDeclaredField("e");
             Method commandId = command.getDeclaredMethod("b");
             Method complete = callback.getDeclaredMethod("onComplete", int.class, Object.class);
@@ -373,8 +378,8 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                 }
             });
 
-            Class<?> observer = Class.forName(PACKAGE + ".services.XmLPAService$g", false, loader);
-            Class<?> failure = Class.forName(PACKAGE + ".core.failures.Failure", false, loader);
+            Class<?> observer = downloadClass(loader, PACKAGE + ".services.XmLPAService$g");
+            Class<?> failure = downloadClass(loader, PACKAGE + ".core.failures.Failure");
             Method type = failure.getMethod("getType");
             Method origin = failure.getMethod("getOrigin");
             XposedBridge.hookMethod(observer.getDeclaredMethod("a", long.class, int.class), new XC_MethodHook() {
@@ -402,6 +407,16 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
             XposedBridge.log(LOG + "framework download: detailed trace installed");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             XposedBridge.log(LOG + "framework download: trace unavailable " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static Class<?> downloadClass(ClassLoader loader, String className) throws ClassNotFoundException {
+        try {
+            return Class.forName(className, false, loader);
+        } catch (ClassNotFoundException | LinkageError error) {
+            XposedBridge.log(LOG + "framework download: missing class=" + className
+                    + " cause=" + error.getClass().getSimpleName());
+            throw error;
         }
     }
 
