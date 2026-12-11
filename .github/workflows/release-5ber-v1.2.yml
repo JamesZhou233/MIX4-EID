@@ -1,0 +1,68 @@
+name: Publish MIX 4 5ber v1.2.0
+on:
+  push:
+    branches: [xiaomi-lpa-slot-test]
+    paths: ['.github/workflows/release-5ber-v1.2.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: mix4-5ber-v1.2.0
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'JamesZhou233/MIX4-EID' && github.ref == 'refs/heads/xiaomi-lpa-slot-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TAG: mix4-5ber-v1.2.0
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Collect the tested APK and unchanged v1.1.0 assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh repo view "$GITHUB_REPOSITORY" --json visibility --jq .visibility)" = PRIVATE
+          mkdir -p incoming dist
+          gh release download mix4-5ber-v1.1.0 --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern 'MIX4-5ber-system-compat.apk' --pattern 'odin_miui_lpa_test-recovery.zip'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16480044492/zip" > incoming/xiaomi.zip
+          printf '%s\n' \
+            'c3faddb0232b703d12d781ded89f60b3009576b38868e97bea324e798b768cbb  incoming/xiaomi.zip' \
+            '45f8bdd96b839ebb3eee52b93788fb9fe4a944f5e1555e9b8085ee722e965c89  dist/odin_miui_lpa_test-recovery.zip' |
+            sha256sum -c -
+          unzip -p incoming/xiaomi.zip MIX4-5ber-xiaomi-slot.apk > dist/MIX4-5ber-xiaomi-slot.apk
+          unzip -tq dist/MIX4-5ber-xiaomi-slot.apk
+          unzip -tq dist/MIX4-5ber-system-compat.apk
+      - name: Publish and verify the three release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'RELEASE_NOTES'
+          ## 本次更新
+          
+          - 已实测通过添加 eSIM 和修改暱称。已安装套餐的读取、切换，以及 MIUI 原生管理入口均保留。
+          - 添加时通过 Android 框架读取卡片版本，并使用小米 LPA 原有的下载和验证流程。改暱称时修正旧版套餐详情页硬编码的卡槽。
+          - 实测设备为 Xiaomi MIX 4（odin），MIUI V14.0.8.0.TKMCNXM（Android 13），5ber Ultra 插在 SIM 1。删除套餐尚未实测。
+          
+          从 v1.1.0 升级，只更新 `MIX4-5ber-xiaomi-slot.apk`。确认 LSPosed 作用域为 `com.miui.euicc`，再重启。如果出现签名冲突，只重装 `dev.mix4.euicc.xiaomi.isdr`。
+          
+          ## 文件说明
+          
+          | 文件 | 安装方法和用途 |
+          | --- | --- |
+          | `odin_miui_lpa_test-recovery.zip` | Magisk 从本地安装。挂载小米系统 LPA、权限和 eUICC 特性。 |
+          | `MIX4-5ber-system-compat.apk` | 直接安装 APK，LSPosed 勾选 `com.android.phone`。提供框架 AID 回退和 MIUI 管理入口。 |
+          | `MIX4-5ber-xiaomi-slot.apk` | 直接安装 APK，LSPosed 勾选 `com.miui.euicc`。修正卡槽，支持读取、切换、添加和改暱称。 |
+          
+          [全新 Root MIX 4 的完整安装教程](https://github.com/JamesZhou233/MIX4-EID/blob/mix4-5ber-v1.2.0/README.md)
+          RELEASE_NOTES
+          gh release create "$TAG" \
+            dist/odin_miui_lpa_test-recovery.zip \
+            dist/MIX4-5ber-system-compat.apk \
+            dist/MIX4-5ber-xiaomi-slot.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'MIX 4 · 5ber Ultra 原生 eSIM v1.2.0' --notes-file release-notes.md
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft \
+            --jq '.url, (.assets[] | .name), .isDraft'
