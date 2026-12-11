@@ -1,8 +1,8 @@
 # Xiaomi MIX 4 · 5ber Ultra 原生 eSIM 管理
 
-在已经 Root 的 Xiaomi MIX 4 上，把插在卡槽 1 的 5ber Ultra 接入 MIUI 的「管理 eSIM」。实机验证版本为 **odin · MIUI V14.0.8.0.TKMCNXM · Android 13**。从「设置 → 双卡与移动网络 → 管理 eSIM」可以打开小米自己的套餐管理页面，测试卡连续两次返回了 7 条已装套餐。套餐数量由你的卡决定。v1.1.0 已在同一台 MIX 4 上实测通过套餐切换；套餐删除和下载尚未验证。
+在已经 Root 的 Xiaomi MIX 4 上，把插在卡槽 1 的 5ber Ultra 接入 MIUI 的「管理 eSIM」。实机验证版本为 **odin · MIUI V14.0.8.0.TKMCNXM · Android 13**。从「设置 → 双卡与移动网络 → 管理 eSIM」可以打开小米自己的套餐管理页面，测试卡连续两次返回了 7 条已装套餐。套餐数量由你的卡决定。已在同一台 MIX 4 上实测套餐列表、切换、新增 eSIM 和修改暱称。删除套餐尚未实测。
 
-[下载已编译模块](https://github.com/JamesZhou233/MIX4-EID/releases/tag/mix4-5ber-v1.1.0)
+[下载已编译模块](https://github.com/JamesZhou233/MIX4-EID/releases/tag/mix4-5ber-v1.2.0)
 
 ## 三个模块
 
@@ -10,13 +10,13 @@
 | --- | --- | --- | --- |
 | `odin_miui_lpa_test-recovery.zip` | Magisk，从本地安装 | 模块 ID `odin_miui_lpa_test`，提供系统应用 `com.miui.euicc` | 挂载小米 LPA 和相应权限配置，声明 Android eUICC 功能。 |
 | `MIX4-5ber-system-compat.apk` | Android 安装 APK，随后在 LSPosed 启用 | APK `dev.mix4.euicc`，只勾选 `com.android.phone` | 在槽 0 对标准 ISD-R AID 返回找不到时重试 5ber AID，帮助框架读取 EID。检测到符合条件的可拔插 eUICC 后，恢复 MIUI 原生「管理 eSIM」入口。 |
-| `MIX4-5ber-xiaomi-slot.apk` | Android 安装 APK，随后在 LSPosed 启用 | APK `dev.mix4.euicc.xiaomi.isdr`，只勾选 `com.miui.euicc` | 修正 Xiaomi LPA 的默认卡槽和 EID 查询，让套餐列表以及启用、停用请求走小米 LPA 自带的 Android 框架路径。安装界面显示为 **MIX 4 Xiaomi LPA 5ber ISD-R**。 |
+| `MIX4-5ber-xiaomi-slot.apk` | Android 安装 APK，随后在 LSPosed 启用 | APK `dev.mix4.euicc.xiaomi.isdr`，只勾选 `com.miui.euicc` | 修正 Xiaomi LPA 的默认卡槽和 EID 查询，让套餐列表、切换、激活码添加和改暱称使用小米 LPA 自带的 Android 框架路径。安装界面显示为 **MIX 4 Xiaomi LPA 5ber ISD-R**。 |
 
 恢复 ZIP 使用 [tehcneko 的 XiaomiEsimLPA v4](https://github.com/tehcneko/XiaomiEsimLPA/releases/tag/v4) 的小米 APK 和权限配置。系统功能声明已包含在 ZIP 内，一台新机用这三个文件即可复现本教程。OpenEUICC 和 Qualcomm EID 探针不参与这条安装流程。MIUI 原生「管理 eSIM」入口仍使用小米原有导航和界面。
 
-## 从 v1.0.0 升级
+## 从 v1.0.0 或 v1.1.0 升级
 
-只更新 `MIX4-5ber-xiaomi-slot.apk`（`dev.mix4.euicc.xiaomi.isdr`）。保留系统兼容 APK 和 Magisk 恢复模块。若安装时提示签名冲突，只卸载 `dev.mix4.euicc.xiaomi.isdr` 再装新版。安装后确认 LSPosed 仍勾选 `com.miui.euicc`，然后重启。
+只更新 `MIX4-5ber-xiaomi-slot.apk`（`dev.mix4.euicc.xiaomi.isdr`）。保留系统兼容 APK 和 Magisk 恢复模块。若安装时提示签名冲突，只卸载 `dev.mix4.euicc.xiaomi.isdr` 再装新版。安装后确认 LSPosed 仍勾选 `com.miui.euicc`，然后重启。若此前试装了修改 P2 的系统兼容测试 APK，可换回本 Release 提供的系统兼容 APK。
 
 ## 全新的已 Root MIX 4 安装教程
 
@@ -95,6 +95,19 @@ adb logcat -d -b all -v brief |
 | `restored native Manage eSIM entry` | 补丁已将原生管理项放回 MIUI 设置。 |
 | 小米页面显示「未开启 eSIM 功能」 | 核对用户 0 的 `is_enable_esim_for_user` 是否为 `1`。 |
 | `com.miui.euicc` 无法加入 LSPosed 作用域 | 先查 APK 路径，再确认模块挂载和 LSPosed 的系统应用筛选。 |
+
+### 6. 添加套餐与修改暱称
+
+- **添加**：在「管理 eSIM → 添加 eSIM」扫描运营商二维码或输入激活码，按界面流程完成。返回列表核对新套餐。如果失败，请记录界面错误码。分享日志时只截取下面的过滤输出，避免公开二维码、激活码或运营商确认码。
+- **改暱称**：打开套餐详情，保存新暱称，退出并重新打开详情核对。补丁会将旧详情页写死的槽 `1` 纠正到实际的槽 `0`，然后通过框架写入。
+
+```sh
+adb logcat -d -b all -v brief |
+  grep -oE 'MIX4-XiaomiLPA: (framework download[^[:cntrl:]]*|nickname (slot|request)[^[:cntrl:]]*|framework profile nickname[^[:cntrl:]]*)' |
+  tail -n 60
+```
+
+`installed callback` 是小米 LPA 确认安装完成的回调。改名以重新打开详情后仍显示新暱称为准。若下载仍提示 `2200 / 14`，先确认安装的是 v1.2.0 的小米 LPA 兼容 APK，日志应显示 `framework download hook installed`。
 
 ### 回滚
 
