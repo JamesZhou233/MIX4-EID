@@ -87,8 +87,35 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
             installChannelHook(loader, getApp);
             installProfileRoute(loader, getApp);
             installNicknameUiRoute(loader, getApp, sim);
+            installNicknameSlotRoute(loader, getApp);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             XposedBridge.log(LOG + "incompatible LPA: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static void installNicknameSlotRoute(ClassLoader loader, Method getApp) {
+        try {
+            Class<?> repository = Class.forName("l3.l", false, loader);
+            Class<?> callback = Class.forName(PACKAGE + ".core.e$a", false, loader);
+            Method rename = repository.getDeclaredMethod("g", String.class, byte[].class, callback, int.class);
+            if (rename.getReturnType() != void.class) return;
+
+            XposedBridge.hookMethod(rename, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    int slot = (Integer) param.args[3];
+                    if (slot == 1 && findTarget(getApp) != null) {
+                        // The legacy details screen passes slot 1 as a literal to the profile API.
+                        param.args[3] = TARGET_SLOT;
+                        XposedBridge.log(LOG + "nickname request corrected slot 1 -> 0");
+                    } else {
+                        XposedBridge.log(LOG + "nickname request slot=" + slot);
+                    }
+                }
+            });
+            XposedBridge.log(LOG + "nickname slot hook installed");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            XposedBridge.log(LOG + "nickname slot hook unavailable: " + error.getClass().getSimpleName());
         }
     }
 
