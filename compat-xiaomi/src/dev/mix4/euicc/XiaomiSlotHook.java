@@ -174,31 +174,28 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
         try {
             String protocol = PACKAGE + ".core.internal.protocol.";
             Class<?> versionProbe = downloadClass(loader, "l3.b");
-            Class<?> info1 = downloadClass(loader, protocol + "phase.models.EuiccInfo1");
             Class<?> framework = downloadClass(loader, "q3.g");
             Class<?> command = downloadClass(loader, "q3.b");
             installDownloadTrace(loader, getApp, downloadEid, command);
             Class<?> readInfo1 = downloadClass(loader, "q3.k");
             Method detectVersion = versionProbe.getDeclaredMethod("a", int.class);
-            Method getVersion = info1.getDeclaredMethod("getSvn");
-            Constructor<?> parseInfo1 = info1.getDeclaredConstructor(byte[].class);
+            Method parseVersion = detectVersion.getReturnType().getDeclaredMethod("parse", byte[].class);
             Method frameworkInstance = framework.getDeclaredMethod("a");
             Method send = framework.getDeclaredMethod("b", command);
             Constructor<?> infoRequest = readInfo1.getDeclaredConstructor(int.class);
             Class<?> packageJob = downloadClass(loader, "p3.l");
             Method loadPackage = packageJob.getDeclaredMethod("g");
             Method loadPackageThroughFramework = packageJob.getDeclaredMethod("h");
-            if (detectVersion.getReturnType() != getVersion.getReturnType()
+            if (detectVersion.getReturnType() != parseVersion.getReturnType()
                     || !command.isAssignableFrom(readInfo1) || packageJob.getSuperclass() != jobBase
                     || loadPackage.getReturnType() != byte[].class
                     || loadPackageThroughFramework.getReturnType() != byte[].class) {
                 XposedBridge.log(LOG + "framework download hook: incompatible job signatures");
                 return;
             }
-            for (Method method : new Method[]{getVersion, frameworkInstance, send, loadPackageThroughFramework}) {
+            for (Method method : new Method[]{parseVersion, frameworkInstance, send, loadPackageThroughFramework}) {
                 method.setAccessible(true);
             }
-            parseInfo1.setAccessible(true);
             infoRequest.setAccessible(true);
 
             Map<Class<?>, String> steps = new HashMap<>();
@@ -228,7 +225,12 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                         byte[] bytes = (byte[]) send.invoke(manager, request);
                         XposedBridge.log(LOG + "framework download: version response bytes="
                                 + (bytes == null ? 0 : bytes.length));
-                        Object version = getVersion.invoke(parseInfo1.newInstance((Object) bytes));
+                        byte[] svn = readInfo1Version(bytes);
+                        if (svn == null) {
+                            XposedBridge.log(LOG + "framework download: version response has no valid SVN");
+                            return;
+                        }
+                        Object version = parseVersion.invoke(null, (Object) svn);
                         if (version == null) return;
                         param.setResult(version);
                         XposedBridge.log(LOG + "framework download: card version read");
@@ -418,6 +420,45 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                     + " cause=" + error.getClass().getSimpleName());
             throw error;
         }
+    }
+
+    private static byte[] readInfo1Version(byte[] response) {
+        if (response == null || response.length < 3
+                || (response[0] & 0xff) != 0xbf || (response[1] & 0xff) != 0x20) return null;
+        int[] position = {2};
+        int outerLength = readTlvLength(response, position, response.length);
+        if (outerLength < 0 || outerLength != response.length - position[0]) return null;
+        int stop = position[0] + outerLength;
+        while (position[0] < stop) {
+            int tag = response[position[0]++] & 0xff;
+            if ((tag & 0x1f) == 0x1f) {
+                int part;
+                do {
+                    if (position[0] >= stop) return null;
+                    part = response[position[0]++] & 0xff;
+                } while ((part & 0x80) != 0);
+            }
+            int length = readTlvLength(response, position, stop);
+            if (length < 0 || length > stop - position[0]) return null;
+            if (tag == 0x82) {
+                return length == 3 ? Arrays.copyOfRange(response, position[0], position[0] + length) : null;
+            }
+            position[0] += length;
+        }
+        return null;
+    }
+
+    private static int readTlvLength(byte[] response, int[] position, int stop) {
+        if (position[0] >= stop) return -1;
+        int length = response[position[0]++] & 0xff;
+        if (length < 0x80) return length;
+        int count = length & 0x7f;
+        if (count == 0 || count > 3 || count > stop - position[0]) return -1;
+        length = 0;
+        for (int index = 0; index < count; index++) {
+            length = (length << 8) | (response[position[0]++] & 0xff);
+        }
+        return length;
     }
 
     private static void runDownloadStep(XC_MethodHook.MethodHookParam param, Method framework, String step) {
