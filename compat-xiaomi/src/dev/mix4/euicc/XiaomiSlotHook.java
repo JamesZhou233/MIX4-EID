@@ -2,6 +2,8 @@ package dev.mix4.euicc;
 
 import android.content.Context;
 import android.os.Build;
+import android.os.SystemClock;
+import android.telephony.euicc.DownloadableSubscription;
 import android.telephony.IccOpenLogicalChannelResponse;
 import android.telephony.TelephonyManager;
 import android.telephony.UiccCardInfo;
@@ -221,14 +223,20 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                 steps.put(type, entry[1]);
             }
 
+            installDownloadTrace(loader, getApp, downloadEid, command);
             XposedBridge.hookMethod(add, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.args[2] == null || downloadEid.get() != null) return;
                     int slotId = (Integer) param.args[5];
+                    XposedBridge.log(LOG + "framework download: agent slot=" + slotId
+                            + " activation-present=" + (param.args[2] != null));
+                    if (param.args[2] == null || downloadEid.get() != null) return;
                     if (slotId != TARGET_SLOT && slotId != 1) return;
                     UiccCardInfo card = findTarget(getApp);
-                    if (card == null) return;
+                    if (card == null) {
+                        XposedBridge.log(LOG + "framework download: no verified removable eUICC");
+                        return;
+                    }
 
                     // The activation-code flow can still default to slot 1 on this LPA.
                     param.args[5] = TARGET_SLOT;
@@ -238,7 +246,11 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
 
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    downloadEid.remove();
+                    if (downloadEid.get() != null) {
+                        XposedBridge.log(LOG + "framework download: agent returned"
+                                + " threw=" + param.hasThrowable());
+                        downloadEid.remove();
+                    }
                 }
             });
             XposedBridge.hookMethod(detectVersion, new XC_MethodHook() {
@@ -248,7 +260,10 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
                     try {
                         Object manager = frameworkInstance.invoke(null);
                         Object request = infoRequest.newInstance(TARGET_SLOT);
+                        XposedBridge.log(LOG + "framework download: requesting card info for version");
                         byte[] bytes = (byte[]) send.invoke(manager, request);
+                        XposedBridge.log(LOG + "framework download: version response bytes="
+                                + (bytes == null ? 0 : bytes.length));
                         Object version = getVersion.invoke(parseInfo1.newInstance((Object) bytes));
                         if (version == null) return;
                         param.setResult(version);
@@ -281,10 +296,124 @@ public final class XiaomiSlotHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void runDownloadStep(XC_MethodHook.MethodHookParam param, Method framework, String step) {
-        XposedBridge.log(LOG + "framework download: " + step);
+    private static void installDownloadTrace(ClassLoader loader, Method getApp, ThreadLocal<String> eid,
+                                             Class<?> command) {
         try {
-            param.setResult(framework.invoke(param.thisObject));
+            Class<?> service = Class.forName(PACKAGE + ".services.XmLPAService", false, loader);
+            Method metadata = service.getDeclaredMethod("n", DownloadableSubscription.class);
+            Class<?> slots = Class.forName("k4.b", false, loader);
+            Method defaultSlot = slots.getDeclaredMethod("a");
+            if (metadata.getReturnType() != DownloadableSubscription.class
+                    || defaultSlot.getReturnType() != int.class) return;
+
+            ThreadLocal<Boolean> metadataActive = new ThreadLocal<>();
+            XposedBridge.hookMethod(metadata, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    XposedBridge.log(LOG + "framework download: metadata requested");
+                    if (eid.get() != null) return;
+                    UiccCardInfo card = findTarget(getApp);
+                    if (card == null) {
+                        XposedBridge.log(LOG + "framework download: metadata has no verified eUICC");
+                        return;
+                    }
+                    eid.set(card.getEid());
+                    metadataActive.set(Boolean.TRUE);
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (metadataActive.get() == null) return;
+                    metadataActive.remove();
+                    eid.remove();
+                    XposedBridge.log(LOG + "framework download: metadata returned threw=" + param.hasThrowable()
+                            + " present=" + (param.getResult() != null));
+                }
+            });
+            XposedBridge.hookMethod(defaultSlot, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (metadataActive.get() != null && !param.hasThrowable()
+                            && Integer.valueOf(1).equals(param.getResult())) {
+                        param.setResult(TARGET_SLOT);
+                        XposedBridge.log(LOG + "framework download: metadata slot 1 -> 0");
+                    }
+                }
+            });
+            for (Method entry : service.getDeclaredMethods()) {
+                String operation = entry.getName();
+                if ((!operation.equals("onDownloadSubscription")
+                        && !operation.equals("onGetDownloadableSubscriptionMetadata"))
+                        || entry.getParameterCount() == 0 || entry.getParameterTypes()[0] != int.class) {
+                    continue;
+                }
+                XposedBridge.hookMethod(entry, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        XposedBridge.log(LOG + "framework download: service " + operation + " slot=" + param.args[0]);
+                    }
+                });
+            }
+
+            Class<?> callback = Class.forName("q3.b$a", false, loader);
+            Field owner = callback.getDeclaredField("e");
+            Method commandId = command.getDeclaredMethod("b");
+            Method complete = callback.getDeclaredMethod("onComplete", int.class, Object.class);
+            if (owner.getType() != command || commandId.getReturnType() != int.class) return;
+            owner.setAccessible(true);
+            commandId.setAccessible(true);
+            XposedBridge.hookMethod(complete, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) throws ReflectiveOperationException {
+                    Object request = owner.get(param.thisObject);
+                    Object payload = param.args[1];
+                    XposedBridge.log(LOG + "framework download: card callback id=" + commandId.invoke(request)
+                            + " code=" + param.args[0] + " bytes="
+                            + (payload instanceof byte[] ? ((byte[]) payload).length : 0));
+                }
+            });
+
+            Class<?> observer = Class.forName(PACKAGE + ".services.XmLPAService$g", false, loader);
+            Class<?> failure = Class.forName(PACKAGE + ".core.failures.Failure", false, loader);
+            Method type = failure.getMethod("getType");
+            Method origin = failure.getMethod("getOrigin");
+            XposedBridge.hookMethod(observer.getDeclaredMethod("a", long.class, int.class), new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    XposedBridge.log(LOG + "framework download: progress=" + param.args[1]);
+                }
+            });
+            XposedBridge.hookMethod(observer.getDeclaredMethod("c", long.class), new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    XposedBridge.log(LOG + "framework download: installed callback");
+                }
+            });
+            XposedBridge.hookMethod(observer.getDeclaredMethod("f", long.class, failure), new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) throws ReflectiveOperationException {
+                    Object error = param.args[1];
+                    if (error != null) {
+                        XposedBridge.log(LOG + "framework download: failure type=" + type.invoke(error)
+                                + " origin=" + origin.invoke(error));
+                    }
+                }
+            });
+            XposedBridge.log(LOG + "framework download: detailed trace installed");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            XposedBridge.log(LOG + "framework download: trace unavailable " + error.getClass().getSimpleName());
+        }
+    }
+
+    private static void runDownloadStep(XC_MethodHook.MethodHookParam param, Method framework, String step) {
+        XposedBridge.log(LOG + "framework download: start " + step);
+        long start = SystemClock.elapsedRealtime();
+        try {
+            Object result = framework.invoke(param.thisObject);
+            param.setResult(result);
+            XposedBridge.log(LOG + "framework download: finish " + step + " result="
+                    + (result == null ? "null" : result instanceof byte[] ? "bytes:" + ((byte[]) result).length
+                    : result.getClass().getSimpleName()) + " ms=" + (SystemClock.elapsedRealtime() - start));
         } catch (InvocationTargetException error) {
             param.setThrowable(error.getTargetException());
             XposedBridge.log(LOG + "framework download failed: " + step);
